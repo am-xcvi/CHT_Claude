@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>Comm Health Tracker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body,#root{height:100%;overflow:hidden}
+body{background:#0d1117;color:#ccd8e8;font-family:system-ui,sans-serif;font-size:13px}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+@keyframes bop{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:#0d1117}
+::-webkit-scrollbar-thumb{background:#2d3f5e;border-radius:3px}
+.row-hover:hover td{background:rgba(91,156,246,0.05)!important}
+.dz:hover{border-color:#3a85ff66!important}
+.opt-row:hover{background:rgba(91,156,246,.07)!important}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+"use strict";
+var h = React.createElement;
+var useState = React.useState;
+var useRef = React.useRef;
+var useEffect = React.useEffect;
+
+var MONO = "'Space Mono',monospace";
+var PAGE = 25;
+
+var STATUS = {
+  CRITICAL:   {label:"Critical",   color:"#ff1744", bg:"rgba(255,23,68,.18)"},
+  ESCALATING: {label:"Escalating", color:"#ff5252", bg:"rgba(255,82,82,.13)"},
+  DEGRADING:  {label:"Degrading",  color:"#ffa726", bg:"rgba(255,167,38,.13)"},
+  LOST:       {label:"Lost",       color:"#90a4ae", bg:"rgba(144,164,174,0.20)"},
+  STABLE:     {label:"Stable",     color:"#b0c8d8", bg:"rgba(176,200,216,0.15)"},
+  IMPROVING:  {label:"Improving",  color:"#29b6f6", bg:"rgba(41,182,246,.13)"},
+  NEW:        {label:"New",        color:"#ce93d8", bg:"rgba(206,147,216,.13)"},
+  NODATA:     {label:"No Data",    color:"#7890a0", bg:"rgba(120,144,160,0.20)"},
+  HEALTHY:    {label:"Healthy",    color:"#00e676", bg:"rgba(0,230,118,.13)"},
+};
+var SORDER = ["CRITICAL","ESCALATING","DEGRADING","LOST","STABLE","IMPROVING","NEW","NODATA","HEALTHY"];
+var STATUS_KEYS = Object.keys(STATUS); // ["CRITICAL","ESCALATING",...]
+
+var IGN_MAND = [
+  {k:"id",              label:"Device Name",      mono:true},
+  {k:"status",          label:"Status",           isStatus:true},
+  {k:"historical",      label:"HIST",             isBaro:true},
+  {k:"current",         label:"CURR",             isBaro:true},
+  {k:"delta",           label:"DELTA",            isDelta:true},
+  {k:"connectionString",label:"Connection String"},
+  {k:"channel",         label:"Channel"},
+  {k:"schedule",        label:"Schedule"},
+  {k:"opcServer",       label:"OPC Server",       accent:"#5b9cf6"},
+];
+var IGN_OPT = [
+  {k:"name",label:"Meter (run1meter)"},{k:"statusDesc",label:"Poll Status"},
+  {k:"commTier",label:"Comm Tier"},{k:"enabled",label:"Enabled"},
+  {k:"protocol",label:"Protocol"},{k:"series",label:"Series"},
+  {k:"lastPollSuccess",label:"Last Poll Time"},{k:"timeSince",label:"Time Since Poll"},
+  {k:"firmwareVersion",label:"Firmware Version"},{k:"firmwareDate",label:"Firmware Date"},
+  {k:"model",label:"Model"},{k:"group",label:"Group"},
+  {k:"address",label:"Address"},{k:"acmObjectId",label:"ACM Object ID"},
+  {k:"description",label:"Description"},{k:"timezone",label:"Timezone"},
+  {k:"lastTimeSync",label:"Last Time Sync"},{k:"lastTimeSyncResult",label:"Time Sync Result"},
+  {k:"contractHour",label:"Contract Hour"},{k:"rtuTime",label:"RTU Time"},
+  {k:"rtuHour",label:"RTU Hour"},{k:"flag",label:"Flag"},
+];
+var GEO_MAND = [
+  {k:"id",label:"Device Name",mono:true},{k:"status",label:"Status",isStatus:true},
+  {k:"name",label:"Station"},
+  {k:"historical",label:"HIST",isBaro:true},{k:"current",label:"CURR",isBaro:true},
+  {k:"delta",label:"DELTA",isDelta:true},
+  {k:"connectString",label:"Connect String"},{k:"network",label:"Network"},{k:"schedule",label:"Schedule"},
+];
+var GEO_OPT = [
+  {k:"scadaStatus",label:"SCADA Status"},{k:"pollStatus",label:"Last Poll Status"},
+  {k:"minsAgo",label:"Mins Since Poll"},{k:"lastSuccessful",label:"Last Successful Poll"},
+  {k:"lastAttempted",label:"Last Attempted Poll"},
+];
+var IGN_FILTERS = [
+  {k:"opcServer",label:"OPC Server",type:"select"},{k:"commTier",label:"Comm Tier",type:"select"},
+  {k:"statusDesc",label:"Poll Status",type:"select"},{k:"enabled",label:"Enabled",type:"select"},
+  {k:"protocol",label:"Protocol",type:"select"},{k:"schedule",label:"Schedule",type:"text"},
+  {k:"connectionString",label:"Conn String",type:"text"},{k:"channel",label:"Channel",type:"text"},
+  {k:"series",label:"Series",type:"text"},{k:"model",label:"Model",type:"text"},
+  {k:"group",label:"Group",type:"text"},{k:"timezone",label:"Timezone",type:"select"},
+  {k:"address",label:"Address",type:"text"},{k:"description",label:"Description",type:"text"},
+];
+var GEO_FILTERS = [
+  {k:"scadaStatus",label:"SCADA Status",type:"select"},{k:"pollStatus",label:"Poll Status",type:"select"},
+  {k:"network",label:"Network",type:"text"},{k:"schedule",label:"Schedule",type:"text"},
+  {k:"connectString",label:"Connect String",type:"text"},{k:"minsAgo",label:"Mins Since Poll",type:"text"},
+];
+
+function detect(headers){
+  var lc=headers.map(function(x){return x.toLowerCase().trim();});
+  return lc.some(function(x){return x==="opcserver"||x==="devicename";})?"IGNITION":"GEOSCADA";
+}
+function classify(hist,curr,isNew,isLost){
+  if(isNew)return"NEW"; if(isLost)return"LOST";
+  if(curr===null)return"NODATA";
+  if(curr===0)return"HEALTHY"; if(curr===100)return"CRITICAL";
+  if(hist===null)return curr>=80?"CRITICAL":curr<=10?"HEALTHY":"STABLE";
+  var d=curr-hist;
+  if(d<0)return"IMPROVING"; if(d===0)return"STABLE";
+  return curr>=50?"ESCALATING":"DEGRADING";
+}
+function parseCSV(text){
+  var rows=[],row=[],f="",inQ=false;
+  for(var i=0;i<text.length;i++){
+    var c=text[i],n=text[i+1];
+    if(inQ){if(c==='"'&&n==='"'){f+='"';i++;}else if(c==='"')inQ=false;else f+=c;}
+    else if(c==='"')inQ=true;
+    else if(c===','){row.push(f.trim());f="";}
+    else if(c==='\r'&&n==='\n'){row.push(f.trim());rows.push(row);row=[];f="";i++;}
+    else if(c==='\n'||c==='\r'){row.push(f.trim());rows.push(row);row=[];f="";}
+    else f+=c;
+  }
+  if(f||row.length){row.push(f.trim());rows.push(row);}
+  var hdrs=(rows[0]||[]).map(function(x){return x.replace(/^\uFEFF/,"").trim();});
+  return rows.slice(1).filter(function(r){return r.some(function(v){return v;});}).map(function(r){
+    var obj={};hdrs.forEach(function(hd,i){obj[hd]=r[i]!=null?r[i]:"";});return obj;
+  });
+}
+function readFile(file){
+  return new Promise(function(res,rej){
+    var rd=new FileReader();
+    rd.onload=function(e){
+      try{
+        if(file.name.toLowerCase().endsWith(".csv"))res(parseCSV(e.target.result));
+        else{var wb=XLSX.read(e.target.result,{type:"binary"});res(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:""}));}
+      }catch(err){rej(err);}
+    };
+    file.name.toLowerCase().endsWith(".csv")?rd.readAsText(file):rd.readAsBinaryString(file);
+  });
+}
+function extractFnDate(fn){
+  var m1=fn.match(/(\d{4})(\d{2})(\d{2})[_\-](\d{2})(\d{2})/);
+  if(m1)return m1[3]+"/"+m1[2]+"/"+m1[1]+" "+m1[4]+":"+m1[5];
+  var mo={january:"Jan",february:"Feb",march:"Mar",april:"Apr",may:"May",june:"Jun",july:"Jul",august:"Aug",september:"Sep",october:"Oct",november:"Nov",december:"Dec"};
+  var m2=fn.match(/([A-Za-z]+)[_\s]+(\d{1,2})[_\s]+(\d{4})/i);
+  if(m2&&mo[m2[1].toLowerCase()])return m2[2].padStart(2,"0")+" "+mo[m2[1].toLowerCase()]+" "+m2[3];
+  return null;
+}
+function extractRptTs(file){
+  return new Promise(function(res){
+    var rd=new FileReader();
+    rd.onload=function(e){
+      var s=(e.target.result||"").slice(0,600),ps=[
+        /generated[:\s]+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}[\s,T]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)/i,
+        /exported[:\s]+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}[\s,T]+\d{1,2}:\d{2})/i,
+        /report\s+date[:\s]+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})/i,
+        /(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})/,
+        /(\d{1,2}\/\d{1,2}\/\d{4}\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)/i,
+      ];
+      for(var i=0;i<ps.length;i++){var m=s.match(ps[i]);if(m){res(m[1]);return;}}
+      res(null);
+    };
+    rd.readAsText(file);
+  });
+}
+function str(v){return String(v!=null?v:"").trim();}
+function normalise(row,type){
+  var bRaw=str(row["Barometer"]);
+  var baro=bRaw===""?null:(isNaN(parseFloat(bRaw))?null:parseFloat(bRaw));
+  if(type==="GEOSCADA")return{
+    id:str(row["Device"]),name:str(row["Station"]),baro:baro,
+    connectString:str(row["Connect String"]),network:str(row["Network"]),schedule:str(row["Schedule"]),
+    scadaStatus:str(row["SCADA Status"]),pollStatus:str(row["Last Poll Status"]),minsAgo:str(row["Minutes Since Poll"]),
+    lastSuccessful:str(row["Last Successful Poll Time"]),lastAttempted:str(row["Last Attempted Poll Time"]),
+  };
+  return{
+    id:str(row["DeviceName"]),name:str(row["run1meter"]||row["description"]),baro:baro,
+    opcServer:str(row["OpcServer"]),protocol:str(row["Protocol"]),series:str(row["Series"]),
+    lastPollSuccess:str(row["LastPollSuccessTime"]),timeSince:str(row["TimeSinceCompletePoll"]),
+    contractHour:str(row["ContractHour"]),rtuTime:str(row["RTUTime"]),rtuHour:str(row["RTUHour"]),
+    firmwareVersion:str(row["FirmwareVersion"]),firmwareDate:str(row["FirmwareDate"]),
+    connectionString:str(row["ConnectionString"]),channel:str(row["Channel"]),
+    model:str(row["model"]),group:str(row["group"]),address:str(row["address"]),
+    enabled:str(row["Enabled"]),commTier:str(row["CommTier"]),description:str(row["description"]),
+    schedule:str(row["schedule"]),statusDesc:str(row["statusdesc"]),timezone:str(row["timezone"]),
+    lastTimeSync:str(row["LastTimeSync"]),lastTimeSyncResult:str(row["LastTimeSyncResult"]),
+    flag:str(row["flag"]),acmObjectId:str(row["AcmObjectId"]),
+  };
+}
+function buildComp(hRows,cRows,type){
+  function toMap(rows){var m=new Map();rows.forEach(function(r){var n=normalise(r,type);if(n.id)m.set(n.id,n);});return m;}
+  var hMap=toMap(hRows),cMap=toMap(cRows);
+  var ids=new Set(Array.from(hMap.keys()).concat(Array.from(cMap.keys())));
+  var out=[];
+  ids.forEach(function(id){
+    var hh=hMap.get(id)||null,cc=cMap.get(id)||null;
+    var hB=hh?hh.baro:null,cB=cc?cc.baro:null;
+    var delta=(hB!==null&&cB!==null)?cB-hB:null;
+    out.push(Object.assign({},hh||cc,cc||hh,{id:id,name:(cc&&cc.name)||(hh&&hh.name)||id,historical:hB,current:cB,delta:delta,status:classify(hB,cB,!hh,!cc)}));
+  });
+  return out.sort(function(a,b){return SORDER.indexOf(a.status)-SORDER.indexOf(b.status);});
+}
+function doExport(data,filtered,dtype,histFile,currFile,histFnDate,currFnDate,histRptDate,currRptDate){
+  var wb=XLSX.utils.book_new(),now=new Date().toLocaleString(),isI=dtype==="IGNITION";
+  var sRows=Object.entries(STATUS).map(function(e){
+    var k=e[0],st=e[1],fc=data.filter(function(d){return d.status===k;}).length,ff=filtered.filter(function(d){return d.status===k;}).length;
+    return[st.label,fc,data.length?((fc/data.length)*100).toFixed(1)+"%":"0%",ff,filtered.length?((ff/filtered.length)*100).toFixed(1)+"%":"0%"];
+  });
+  var ws1=XLSX.utils.aoa_to_sheet([["COMM HEALTH TRACKER — COMPARISON REPORT"],[""],["Export:",now],[""],["Dataset:",dtype],[""],
+    ["━━━ HISTORICAL ━━━"],["File:",histFile?histFile.name:""],["Date:",histFnDate||"?"],["Timestamp:",histRptDate||"Not found"],[""],
+    ["━━━ CURRENT ━━━"],["File:",currFile?currFile.name:""],["Date:",currFnDate||"?"],["Timestamp:",currRptDate||"Not found"],[""],
+    ["Status","Full Count","Full %","Filtered Count","Filtered %"]].concat(sRows).concat([[""],["Total full:",data.length],["Total filtered:",filtered.length]]));
+  ws1["!cols"]=[{wch:28},{wch:16},{wch:10},{wch:16},{wch:10}];
+  XLSX.utils.book_append_sheet(wb,ws1,"Summary");
+  var hdrs,rows;
+  if(isI){
+    hdrs=["Device Name","Meter","OPC Server","Status","Poll Status","Comm Tier","Enabled","Protocol","Historical","Current","Delta","Connection String","Channel","Schedule","Series","Model","Group","Address","Description","Timezone","Firmware Version","Firmware Date","Last Poll Time","Time Since Poll","ACM Object ID","Flag"];
+    rows=filtered.map(function(r){return[r.id,r.name,r.opcServer,STATUS[r.status]?STATUS[r.status].label:r.status,r.statusDesc,r.commTier,r.enabled,r.protocol,r.historical!==null?r.historical:"",r.current!==null?r.current:"",r.delta!==null?r.delta:"",r.connectionString,r.channel,r.schedule,r.series,r.model,r.group,r.address,r.description,r.timezone,r.firmwareVersion,r.firmwareDate,r.lastPollSuccess,r.timeSince,r.acmObjectId,r.flag];});
+  }else{
+    hdrs=["Device Name","Station","Status","SCADA Status","Last Poll Status","Historical","Current","Delta","Connect String","Network","Schedule","Mins Since Poll","Last Successful Poll","Last Attempted Poll"];
+    rows=filtered.map(function(r){return[r.id,r.name,STATUS[r.status]?STATUS[r.status].label:r.status,r.scadaStatus,r.pollStatus,r.historical!==null?r.historical:"",r.current!==null?r.current:"",r.delta!==null?r.delta:"",r.connectString,r.network,r.schedule,r.minsAgo,r.lastSuccessful,r.lastAttempted];});
+  }
+  var ws2=XLSX.utils.aoa_to_sheet([hdrs].concat(rows));
+  ws2["!cols"]=hdrs.map(function(){return{wch:18};});
+  ws2["!autofilter"]={ref:"A1:"+String.fromCharCode(64+Math.min(hdrs.length,26))+"1"};
+  XLSX.utils.book_append_sheet(wb,ws2,"Filtered Data");
+  XLSX.writeFile(wb,"comm_health_"+(dtype||"report").toLowerCase()+"_"+new Date().toISOString().slice(0,10)+".xlsx");
+}
+
+// ── AI FILTER — FIXED ────────────────────────────────────────────────────────
+// Builds a clean alternating-role message array safe for the Anthropic API.
+function buildMsgHistory(chatHistory) {
+  // chatHistory is an array of {role, content} objects.
+  // We need strictly alternating user/assistant, starting with user.
+  var out = [];
+  var last = null;
+  for (var i = 0; i < chatHistory.length; i++) {
+    var m = chatHistory[i];
+    var role = m.role === "assistant" ? "assistant" : "user";
+    if (role === last) {
+      // Merge with previous by appending
+      out[out.length - 1].content += "\n" + m.content;
+    } else {
+      out.push({ role: role, content: m.content });
+      last = role;
+    }
+  }
+  // API requires the last message to be from user — but we add user msg after,
+  // so here we just clean up; the caller appends the real user turn.
+  // If history ends on "user", that's fine — caller appends next user turn
+  // which would merge, so instead strip trailing user turns from history
+  // (they'll be re-added via the current message).
+  while (out.length && out[out.length - 1].role === "user") out.pop();
+  return out;
+}
+
+async function callAI(msg, chatHistory, dtype, filterFields) {
+  // Build valid field keys the model can use in advFilters
+  var validAdvKeys = filterFields.map(function(f){ return f.k; });
+
+  var system = [
+    "You are a SCADA communication health filter assistant.",
+    "Dataset type: " + dtype + ".",
+    "",
+    "Your job is to interpret the user's natural language query and return a JSON filter object.",
+    "Respond ONLY with a single valid JSON object — no markdown, no explanation text outside the JSON.",
+    "",
+    "JSON schema (all fields optional, use empty/null to leave unchanged):",
+    "{",
+    '  "statusFilters": [],',
+    '  "searchText": "",',
+    '  "advFilters": {},',
+    '  "sortBy": "status",',
+    '  "sortDirection": "asc",',
+    '  "explanation": ""',
+    "}",
+    "",
+    "RULES:",
+    "- statusFilters: array of status keys to INCLUDE. Must only use these exact uppercase keys:",
+    "  " + STATUS_KEYS.join(", "),
+    "  Example: [\"CRITICAL\",\"ESCALATING\"] — NOT [\"Critical\",\"critical\",\"failed\"]",
+    "  Use [] (empty) to mean 'show all statuses' (no filter).",
+    "- searchText: substring to match against device name/ID. Use \"\" for no text filter.",
+    "- advFilters: object of {fieldKey: value} for column filters.",
+    "  Valid field keys for " + dtype + ": " + validAdvKeys.join(", "),
+    "  Use {} for no column filters.",
+    "- sortBy: field key to sort by. Common values: status, id, current, delta, historical",
+    "- sortDirection: \"asc\" or \"desc\"",
+    "- explanation: short human-readable summary of what filters you applied (1-2 sentences).",
+    "",
+    "EXAMPLES:",
+    "User: 'show critical meters' → statusFilters:[\"CRITICAL\"], searchText:\"\", advFilters:{}",
+    "User: 'tier 3 failed polls' → statusFilters:[], advFilters:{commTier:\"3\", statusDesc:\"failed\"} (IGNITION only)",
+    "User: 'which are improving' → statusFilters:[\"IMPROVING\"]",
+    "User: 'worst delta first' → sortBy:\"delta\", sortDirection:\"desc\"",
+    "User: 'show all / reset / clear' → statusFilters:[], searchText:\"\", advFilters:{}",
+    "User: 'critical or escalating' → statusFilters:[\"CRITICAL\",\"ESCALATING\"]",
+  ].join("\n");
+
+  // Build a clean alternating message history
+  var history = buildMsgHistory(chatHistory);
+  history.push({ role: "user", content: msg });
+
+  var res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 600,
+      system: system,
+      messages: history,
+    }),
+  });
+
+  if (!res.ok) {
+    var errBody = await res.text();
+    throw new Error("API " + res.status + ": " + errBody.slice(0, 200));
+  }
+
+  var d = await res.json();
+
+  // Extract text block
+  var txt = ((d.content || []).find(function(b){ return b.type === "text"; }) || {}).text || "";
+  if (!txt) throw new Error("Empty response from API");
+
+  // Strip markdown fences if present
+  txt = txt.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+
+  var parsed = JSON.parse(txt);
+
+  // Sanitise statusFilters — only allow known keys
+  if (Array.isArray(parsed.statusFilters)) {
+    parsed.statusFilters = parsed.statusFilters
+      .map(function(k){ return String(k).toUpperCase(); })
+      .filter(function(k){ return STATUS_KEYS.indexOf(k) !== -1; });
+  } else {
+    parsed.statusFilters = [];
+  }
+
+  // Sanitise advFilters — only allow known field keys
+  if (parsed.advFilters && typeof parsed.advFilters === "object") {
+    var clean = {};
+    Object.keys(parsed.advFilters).forEach(function(k){
+      if (validAdvKeys.indexOf(k) !== -1 && parsed.advFilters[k]) {
+        clean[k] = parsed.advFilters[k];
+      }
+    });
+    parsed.advFilters = clean;
+  } else {
+    parsed.advFilters = {};
+  }
+
+  return parsed;
+}
+
+function btnStyle(active,col){
+  col=col||"#5b9cf6";
+  return{background:active?"rgba(91,156,246,0.15)":"transparent",border:"1px solid "+(active?col:"#3a5070"),borderRadius:4,padding:"4px 10px",fontSize:9,color:active?col:"#8aabcc",cursor:"pointer",fontFamily:MONO,letterSpacing:".07em"};
+}
+var TH={padding:"7px 10px",textAlign:"left",fontSize:8,fontFamily:MONO,letterSpacing:".12em",color:"#8aabcc",textTransform:"uppercase",borderBottom:"1px solid #2d4060",cursor:"pointer",whiteSpace:"nowrap",userSelect:"none",background:"#1a2035",position:"sticky",top:0,zIndex:2};
+var TD={padding:"7px 10px",fontSize:11,verticalAlign:"middle",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:200};
+var INP={width:"100%",background:"#1e2a40",border:"1px solid #3a5070",borderRadius:4,padding:"5px 8px",color:"#ccd8e8",fontSize:10,outline:"none",fontFamily:"inherit"};
+
+function renderCell(row,col){
+  if(col.isStatus){
+    var st=STATUS[row.status];
+    return st?h("span",{style:{display:"inline-flex",padding:"2px 7px",borderRadius:3,fontSize:8,fontFamily:MONO,fontWeight:700,background:st.bg,color:st.color}},st.label):"?";
+  }
+  if(col.isDelta){
+    if(row.delta===null)return h("span",{style:{color:"#8aabcc"}},"—");
+    var dc=row.delta>0?"#ff5252":row.delta<0?"#00e676":"#7a90aa";
+    return h("span",{style:{color:dc,fontFamily:MONO,fontSize:10}},row.delta>0?"+"+row.delta:String(row.delta));
+  }
+  if(col.isBaro){
+    var v=row[col.k];
+    return h("span",{style:{fontFamily:MONO,fontSize:10}},v!==null&&v!==undefined?v:"—");
+  }
+  var val=row[col.k];
+  return h("span",{style:{color:col.mono?"#6aa0d8":col.accent||"inherit",fontFamily:col.mono?MONO:undefined}},val||"—");
+}
+
+function BarChartSVG(props){
+  var items=props.items;
+  if(!items||!items.length)return h("div",{style:{padding:40,textAlign:"center",color:"#8aabcc",fontFamily:MONO,fontSize:10}},"No chart data");
+  var rowH=22,padL=148,padR=55,padT=8,padB=38,chartW=600,innerW=chartW-padL-padR;
+  var svgH=padT+padB+items.length*rowH;
+  function xp(v){return padL+Math.round((v/100)*innerW);}
+  var ticks=[0,25,50,75,100];
+  var children=[];
+  ticks.forEach(function(t){
+    var x=xp(t);
+    children.push(h("line",{key:"gl"+t,x1:x,y1:padT,x2:x,y2:svgH-padB,stroke:"#1a2035",strokeWidth:1}));
+    children.push(h("text",{key:"gt"+t,x:x,y:svgH-padB+13,textAnchor:"middle",fill:"#8aabcc",fontSize:9},String(t)));
+  });
+  children.push(h("text",{key:"axlbl",x:padL+innerW/2,y:svgH-2,textAnchor:"middle",fill:"#8aabcc",fontSize:9},"Barometer  (0 = Healthy · 100 = Failed)"));
+  items.forEach(function(item,i){
+    var y=padT+i*rowH,bH=7;
+    var hW=Math.max(Math.round(((item.Hist||0)/100)*innerW),item.Hist>0?1:0);
+    var cW=Math.max(Math.round(((item.Curr||0)/100)*innerW),item.Curr>0?1:0);
+    children.push(h("text",{key:"lbl"+i,x:padL-5,y:y+rowH/2+1,textAnchor:"end",fill:"#a8c4d4",fontSize:8,dominantBaseline:"middle"},item.label));
+    if(hW>0)children.push(h("rect",{key:"rh"+i,x:padL,y:y+2,width:hW,height:bH,fill:"#29b6f6",rx:2}));
+    if(cW>0)children.push(h("rect",{key:"rc"+i,x:padL,y:y+2+bH+1,width:cW,height:bH,fill:"#ff5252",rx:2}));
+    if(item.Curr>0)children.push(h("text",{key:"cv"+i,x:xp(item.Curr)+3,y:y+2+bH+1+bH/2+1,fill:"#ff5252",fontSize:8,dominantBaseline:"middle"},String(item.Curr)));
+  });
+  return h("div",{style:{overflowY:"auto",overflowX:"auto",maxHeight:560}},
+    h("svg",{width:chartW,height:svgH,style:{display:"block"}},children)
+  );
+}
+
+function PieChartSVG(props){
+  var pieData=props.pieData,total=props.total;
+  if(!pieData||!pieData.length)return h("div",{style:{padding:40,textAlign:"center",color:"#8aabcc",fontFamily:MONO,fontSize:10}},"No data");
+  var cx=170,cy=155,outer=130,inner=50,svgW=340,svgH=310;
+  var angle=-Math.PI/2;
+  var children=[];
+  pieData.forEach(function(d,i){
+    var pct=total>0?d.value/total:0,sweep=pct*2*Math.PI;
+    if(sweep<0.01){angle+=sweep;return;}
+    var x1=cx+outer*Math.cos(angle),y1=cy+outer*Math.sin(angle);
+    var x2=cx+outer*Math.cos(angle+sweep),y2=cy+outer*Math.sin(angle+sweep);
+    var xi1=cx+inner*Math.cos(angle),yi1=cy+inner*Math.sin(angle);
+    var xi2=cx+inner*Math.cos(angle+sweep),yi2=cy+inner*Math.sin(angle+sweep);
+    var lg=sweep>Math.PI?1:0;
+    var path="M "+xi1+" "+yi1+" L "+x1+" "+y1+" A "+outer+" "+outer+" 0 "+lg+" 1 "+x2+" "+y2+" L "+xi2+" "+yi2+" A "+inner+" "+inner+" 0 "+lg+" 0 "+xi1+" "+yi1+" Z";
+    children.push(h("path",{key:"s"+i,d:path,fill:d.color,stroke:"#0d1117",strokeWidth:1.5}));
+    if(pct>0.04){
+      var midA=angle+sweep/2;
+      children.push(h("text",{key:"l"+i,x:cx+(outer+18)*Math.cos(midA),y:cy+(outer+18)*Math.sin(midA),textAnchor:"middle",dominantBaseline:"middle",fill:d.color,fontSize:9,fontFamily:MONO},String(d.value)));
+    }
+    angle+=sweep;
+  });
+  children.push(h("text",{key:"tot",x:cx,y:cy-8,textAnchor:"middle",fill:"#5b9cf6",fontSize:18,fontFamily:MONO,fontWeight:"bold"},total.toLocaleString()));
+  children.push(h("text",{key:"lbl",x:cx,y:cy+12,textAnchor:"middle",fill:"#8aabcc",fontSize:8,fontFamily:MONO},"DEVICES"));
+  return h("div",{style:{display:"flex",justifyContent:"center"}},h("svg",{width:svgW,height:svgH,style:{display:"block"}},children));
+}
+
+var INITIAL_CHAT = [{role:"assistant",content:"Upload Historical + Current reports and run comparison.\n\nThen ask things like:\n• \"show critical meters\"\n• \"tier 3 failed polls\"\n• \"which are improving?\""}];
+
+function App(){
+  var s1=useState(null),histFile=s1[0],setHistFile=s1[1];
+  var s2=useState(null),currFile=s2[0],setCurrFile=s2[1];
+  var s3=useState(null),histFnDate=s3[0],setHistFnDate=s3[1];
+  var s4=useState(null),currFnDate=s4[0],setCurrFnDate=s4[1];
+  var s5=useState(null),histRptDate=s5[0],setHistRptDate=s5[1];
+  var s6=useState(null),currRptDate=s6[0],setCurrRptDate=s6[1];
+  var s7=useState([]),data=s7[0],setData=s7[1];
+  var s8=useState(false),loading=s8[0],setLoading=s8[1];
+  var s9=useState(false),compared=s9[0],setCompared=s9[1];
+  var s10=useState(null),dtype=s10[0],setDtype=s10[1];
+  var s11=useState("dashboard"),mainTab=s11[0],setMainTab=s11[1];
+  var s12=useState("bar"),visTab=s12[0],setVisTab=s12[1];
+  var s13=useState(true),chatOpen=s13[0],setChatOpen=s13[1];
+  var s14=useState(false),cpOpen=s14[0],setCpOpen=s14[1];
+  var s15=useState(new Set()),optCols=s15[0],setOptCols=s15[1];
+  var s16=useState([]),statusF=s16[0],setStatusF=s16[1];
+  var s17=useState(""),search=s17[0],setSearch=s17[1];
+  var s18=useState({}),advF=s18[0],setAdvF=s18[1];
+  var s19=useState("status"),sortBy=s19[0],setSortBy=s19[1];
+  var s20=useState("asc"),sortDir=s20[0],setSortDir=s20[1];
+  var s21=useState(1),page=s21[0],setPage=s21[1];
+  var s22=useState(false),aiActive=s22[0],setAiActive=s22[1];
+  var s23=useState(50),barLimit=s23[0],setBarLimit=s23[1];
+  var s24=useState("delta_desc"),barSort=s24[0],setBarSort=s24[1];
+  var s25=useState(INITIAL_CHAT),chat=s25[0],setChat=s25[1];
+  var s26=useState(""),chatIn=s26[0],setChatIn=s26[1];
+  var s27=useState(false),chatLoading=s27[0],setChatLoading=s27[1];
+  var chatEndRef=useRef(null);
+  var cpRef=useRef(null);
+
+  useEffect(function(){if(chatEndRef.current)chatEndRef.current.scrollIntoView({behavior:"smooth"});},[chat]);
+  useEffect(function(){
+    function hnd(e){if(cpRef.current&&!cpRef.current.contains(e.target))setCpOpen(false);}
+    document.addEventListener("mousedown",hnd);
+    return function(){document.removeEventListener("mousedown",hnd);};
+  },[]);
+
+  var isI=dtype==="IGNITION";
+  var mandCols=isI?IGN_MAND:GEO_MAND;
+  var optDefs=isI?IGN_OPT:GEO_OPT;
+  var filterFields=isI?IGN_FILTERS:GEO_FILTERS;
+  var visCols=mandCols.concat(optDefs.filter(function(c){return optCols.has(c.k);}));
+  var counts={};
+  Object.keys(STATUS).forEach(function(k){counts[k]=data.filter(function(d){return d.status===k;}).length;});
+
+  function uniq(fk){var seen={},out=[];data.forEach(function(r){var v=r[fk];if(v&&!seen[v]){seen[v]=true;out.push(v);}});return out.sort().slice(0,80);}
+
+  async function attach(file,sf,sfn,srp){sf(file);sfn(extractFnDate(file.name));var ts=await extractRptTs(file);srp(ts);}
+
+  function dropper(sf,sfn,srp){
+    return{
+      onDragOver:function(e){e.preventDefault();},
+      onDrop:function(e){e.preventDefault();var f=e.dataTransfer.files[0];if(f)attach(f,sf,sfn,srp);},
+      onClick:function(){var el=document.createElement("input");el.type="file";el.accept=".csv,.xlsx,.xls";el.onchange=function(ev){if(ev.target.files[0])attach(ev.target.files[0],sf,sfn,srp);};el.click();}
+    };
+  }
+
+  async function handleCompare(){
+    setLoading(true);
+    try{
+      var results=await Promise.all([readFile(histFile),readFile(currFile)]);
+      var hR=results[0],cR=results[1];
+      var hT=detect(hR.length?Object.keys(hR[0]):[]);
+      var cT=detect(cR.length?Object.keys(cR[0]):[]);
+      if(hT!==cT){alert("Mismatch: historical="+hT+" current="+cT);setLoading(false);return;}
+      var result=buildComp(hR,cR,hT);
+      setDtype(hT);setData(result);setCompared(true);setMainTab("dashboard");setOptCols(new Set());
+      setStatusF([]);setSearch("");setAdvF({});setSortBy("status");setSortDir("asc");setPage(1);setAiActive(false);
+      setChat([{role:"assistant",content:(hT==="IGNITION"?"⚡ Ignition":"🔷 GeoSCADA")+" — "+result.length.toLocaleString()+" devices compared.\n\nTry asking:\n• \"show critical meters\"\n• \"critical or escalating\"\n• \"tier 3 failed polls\"\n• \"which are improving?\"\n• \"worst delta first\"\n• \"show all\" (reset filters)"}]);
+    }catch(e){alert("Error: "+e.message);}
+    setLoading(false);
+  }
+
+  function handleFullReset(){
+    setHistFile(null);setCurrFile(null);
+    setHistFnDate(null);setCurrFnDate(null);
+    setHistRptDate(null);setCurrRptDate(null);
+    setData([]);setLoading(false);setCompared(false);setDtype(null);
+    setMainTab("dashboard");setVisTab("bar");
+    setOptCols(new Set());
+    setStatusF([]);setSearch("");setAdvF({});
+    setSortBy("status");setSortDir("asc");setPage(1);setAiActive(false);
+    setBarLimit(50);setBarSort("delta_desc");
+    setChat(INITIAL_CHAT);setChatIn("");setChatLoading(false);
+  }
+
+  function handleClearChat(){
+    setStatusF([]);setSearch("");setAdvF({});
+    setSortBy("status");setSortDir("asc");setPage(1);setAiActive(false);
+    setChatIn("");
+    var msg=dtype
+      ? (dtype==="IGNITION"?"⚡ Ignition":"🔷 GeoSCADA")+" — chat cleared. All AI filters reset.\n\nAsk a new question:"
+      : "Chat cleared. Upload files and run a comparison to get started.";
+    setChat([{role:"assistant",content:msg}]);
+  }
+
+  function resetF(){setStatusF([]);setSearch("");setAdvF({});setSortBy("status");setSortDir("asc");setPage(1);setAiActive(false);}
+
+  var filtered=data.filter(function(row){
+    if(statusF.length&&statusF.indexOf(row.status)===-1)return false;
+    if(search){var q=search.toLowerCase();if(row.id.toLowerCase().indexOf(q)===-1&&(row.name||"").toLowerCase().indexOf(q)===-1)return false;}
+    var keys=Object.keys(advF);
+    for(var i=0;i<keys.length;i++){
+      var fk=keys[i],fv=advF[fk];if(!fv)continue;
+      var rv=(row[fk]||"").toLowerCase(),fvl=fv.toLowerCase();
+      if(uniq(fk).length<=25?rv!==fvl:rv.indexOf(fvl)===-1)return false;
+    }
+    return true;
+  }).sort(function(a,b){
+    var av=a[sortBy],bv=b[sortBy];
+    if(sortBy==="status"){av=SORDER.indexOf(a.status);bv=SORDER.indexOf(b.status);}
+    if(av===null||av==="")av=sortDir==="asc"?"\uFFFF":"\u0000";
+    if(bv===null||bv==="")bv=sortDir==="asc"?"\uFFFF":"\u0000";
+    if(typeof av==="string")return sortDir==="asc"?av.localeCompare(bv):bv.localeCompare(av);
+    return sortDir==="asc"?av-bv:bv-av;
+  });
+
+  var totalPgs=Math.max(1,Math.ceil(filtered.length/PAGE));
+  var pgData=filtered.slice((page-1)*PAGE,page*PAGE);
+  function toggleS(sk){setStatusF(function(f){return f.indexOf(sk)!==-1?f.filter(function(x){return x!==sk;}):[].concat(f,[sk]);});setPage(1);}
+  function doSort(col){if(sortBy===col)setSortDir(function(d){return d==="asc"?"desc":"asc";});else{setSortBy(col);setSortDir("asc");}setPage(1);}
+
+  var barItems=filtered.filter(function(r){return r.historical!==null||r.current!==null;}).slice().sort(function(a,b){
+    if(barSort==="delta_desc")return Math.abs(b.delta||0)-Math.abs(a.delta||0);
+    if(barSort==="delta_asc") return Math.abs(a.delta||0)-Math.abs(b.delta||0);
+    if(barSort==="curr_desc") return(b.current||0)-(a.current||0);
+    return(a.id||"").localeCompare(b.id||"");
+  }).slice(0,barLimit).map(function(r){
+    return{label:r.id.length>17?r.id.slice(0,17)+"…":r.id,Hist:r.historical||0,Curr:r.current||0};
+  });
+  var pieData=Object.entries(STATUS).map(function(e){
+    var k=e[0],st=e[1],val=filtered.filter(function(d){return d.status===k;}).length;
+    return{name:st.label,value:val,color:st.color};
+  }).filter(function(d){return d.value>0;});
+
+  // ── CHAT HANDLER — FIXED ──────────────────────────────────────────────────
+  async function handleChat(){
+    var msg=chatIn.trim();if(!msg||chatLoading)return;
+    setChatIn("");
+    // Append user message optimistically
+    var newChat=chat.concat([{role:"user",content:msg}]);
+    setChat(newChat);
+    setChatLoading(true);
+    try{
+      // Pass the history BEFORE the user message (so buildMsgHistory can clean it),
+      // then callAI appends the current message itself.
+      var f=await callAI(msg, chat, dtype||"GEOSCADA", filterFields);
+
+      // Apply returned filters
+      if(Array.isArray(f.statusFilters)) setStatusF(f.statusFilters);
+      if(typeof f.searchText==="string") setSearch(f.searchText);
+      if(f.advFilters&&typeof f.advFilters==="object"){
+        // If all advFilters are empty strings, treat as reset
+        var hasAdv=Object.values(f.advFilters).some(function(v){return v;});
+        setAdvF(hasAdv?f.advFilters:{});
+      }
+      if(f.sortBy) setSortBy(f.sortBy);
+      if(f.sortDirection) setSortDir(f.sortDirection);
+      setPage(1);
+
+      // Mark AI active only if any filter was actually set
+      var anyFilter=(f.statusFilters&&f.statusFilters.length>0)||(f.searchText&&f.searchText.trim())||
+        (f.advFilters&&Object.values(f.advFilters).some(function(v){return v;}));
+      setAiActive(!!anyFilter);
+
+      setChat(function(p){return p.concat([{role:"assistant",content:f.explanation||"Filters applied.",applied:!!anyFilter}]);});
+    }catch(e){
+      setChat(function(p){return p.concat([{role:"assistant",content:"⚠ Error: "+e.message,error:true}]);});
+    }
+    setChatLoading(false);
+  }
+
+  // ── upload zone ───────────────────────────────────────────────────────────────
+  function uploadZone(label,file,fnDate,rptDate,sf,sfn,srp){
+    var dp=dropper(sf,sfn,srp);
+    var kids=[];
+    kids.push(h("div",{key:"lbl",style:{fontSize:8,fontFamily:MONO,letterSpacing:".1em",color:"#8aabcc"}},label+" REPORT"));
+    kids.push(h("div",{key:"ico",style:{fontSize:17}},file?"✅":"📂"));
+    if(file){
+      kids.push(h("div",{key:"nm",style:{fontSize:9,color:"#00e676",wordBreak:"break-all",maxWidth:"100%",lineHeight:1.45}},file.name));
+      if(fnDate)kids.push(h("div",{key:"fd",style:{fontSize:9,color:"#5b9cf6",marginTop:2}},"📅 "+fnDate));
+      if(rptDate)kids.push(h("div",{key:"rd",style:{fontSize:9,color:"#ce93d8",marginTop:1}},"🕐 "+rptDate));
+      if(!rptDate)kids.push(h("div",{key:"nr",style:{fontSize:8,color:"#8aabcc",fontStyle:"italic",marginTop:1}},"No timestamp in file"));
+    }else{
+      kids.push(h("div",{key:"hint",style:{fontSize:9,color:"#5070a0"}},"CSV · XLSX · Drop or click"));
+    }
+    return h("div",Object.assign({key:label},dp,{className:"dz",style:{margin:"3px 10px",border:"1px dashed "+(file?"rgba(0,230,118,.4)":"#2d3f5e"),borderRadius:7,padding:"10px 9px",cursor:"pointer",textAlign:"center",display:"flex",flexDirection:"column",alignItems:"center",gap:3,background:file?"rgba(0,230,118,.025)":"transparent",transition:"all .2s"}}),kids);
+  }
+
+  // ── column picker ─────────────────────────────────────────────────────────────
+  var colPickerRows=optDefs.map(function(col){
+    return h("label",{key:col.k,className:"opt-row",style:{display:"flex",alignItems:"center",gap:9,padding:"7px 12px",cursor:"pointer",fontSize:11,userSelect:"none",borderBottom:"1px solid #1e2540"}},
+      h("input",{type:"checkbox",checked:optCols.has(col.k),onChange:function(e){var ck=col.k,chk=e.target.checked;setOptCols(function(p){var n=new Set(p);chk?n.add(ck):n.delete(ck);return n;});},style:{accentColor:"#5b9cf6",flexShrink:0}}),
+      h("span",{style:{color:optCols.has(col.k)?"#ccd8e8":"#8fa8b8"}},col.label)
+    );
+  });
+  var colPicker=h("div",{style:{position:"relative"},ref:cpRef},
+    h("button",{onClick:function(){setCpOpen(function(o){return!o;});},style:btnStyle(cpOpen)},"⊞ VIEW COLUMNS"+(optCols.size>0?" ["+optCols.size+"]":"")),
+    cpOpen&&h("div",{style:{position:"absolute",top:32,right:0,background:"#1e2a40",border:"1px solid #3a5070",borderRadius:7,zIndex:200,width:220,maxHeight:300,display:"flex",flexDirection:"column",boxShadow:"0 10px 36px rgba(0,0,0,.65)"}},
+      h("div",{style:{padding:"9px 12px 7px",borderBottom:"1px solid #243050",display:"flex",justifyContent:"space-between",alignItems:"center",flexShrink:0}},
+        h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},"OPTIONAL COLUMNS"),
+        h("div",{style:{display:"flex",gap:8}},
+          h("button",{onClick:function(){setOptCols(new Set(optDefs.map(function(c){return c.k;})));},style:{background:"none",border:"none",color:"#5b9cf6",fontSize:9,fontFamily:MONO,cursor:"pointer"}},"All"),
+          h("button",{onClick:function(){setOptCols(new Set());},style:{background:"none",border:"none",color:"#a8c4d4",fontSize:9,fontFamily:MONO,cursor:"pointer"}},"None")
+        )
+      ),
+      h("div",{style:{overflowY:"auto",flex:1}},colPickerRows)
+    )
+  );
+
+  // ── sidebar ───────────────────────────────────────────────────────────────────
+  var filterPanelKids=[];
+  filterFields.forEach(function(ff){
+    var cur=advF[ff.k]||"",vals=uniq(ff.k),isSel=ff.type==="select"||vals.length<=25;
+    filterPanelKids.push(h("div",{key:ff.k},
+      h("div",{style:{fontSize:8,color:"#8aabcc",fontFamily:MONO,marginBottom:3,letterSpacing:".08em"}},ff.label.toUpperCase()),
+      isSel?
+        h("select",{value:cur,onChange:function(e){var v=e.target.value,fk=ff.k;setAdvF(function(p){var n=Object.assign({},p);n[fk]=v;return n;});setPage(1);},style:INP},
+          [h("option",{key:"all",value:""},"All ("+data.length+")")].concat(vals.map(function(v){return h("option",{key:v,value:v},(v||"(blank)")+" ("+data.filter(function(r){return r[ff.k]===v;}).length+")");}))
+        ):
+        h("input",{value:cur,onChange:function(e){var v=e.target.value,fk=ff.k;setAdvF(function(p){var n=Object.assign({},p);n[fk]=v;return n;});setPage(1);},placeholder:"Filter "+ff.label+"…",style:INP})
+    ));
+  });
+
+  var sidebarKids=[
+    h("div",{key:"lbl1",style:{fontFamily:MONO,fontSize:9,letterSpacing:".14em",color:"#8aabcc",textTransform:"uppercase",padding:"10px 12px 4px"}},"Data Sources"),
+    uploadZone("HISTORICAL",histFile,histFnDate,histRptDate,setHistFile,setHistFnDate,setHistRptDate),
+    uploadZone("CURRENT",currFile,currFnDate,currRptDate,setCurrFile,setCurrFnDate,setCurrRptDate),
+    h("div",{key:"cmprow",style:{display:"flex",gap:6,margin:"7px 10px"}},
+      h("button",{onClick:handleCompare,disabled:!histFile||!currFile||loading,style:{flex:"1",background:histFile&&currFile?"#5b9cf6":"#1a2035",color:histFile&&currFile?"#02040d":"#4a6888",border:"none",borderRadius:5,padding:"9px 6px",fontFamily:MONO,fontSize:9,letterSpacing:".1em",cursor:histFile&&currFile?"pointer":"not-allowed",fontWeight:700}},loading?"⏳ PROCESSING...":"▶ RUN COMPARISON"),
+      h("button",{onClick:handleFullReset,title:"Reset entire app",style:{background:"transparent",border:"1px solid #3a5070",borderRadius:5,padding:"9px 10px",fontFamily:MONO,fontSize:9,color:"#8aabcc",cursor:"pointer",letterSpacing:".07em",whiteSpace:"nowrap",flexShrink:0,transition:"all .15s"},
+        onMouseEnter:function(e){e.target.style.borderColor="#ff5252";e.target.style.color="#ff5252";},
+        onMouseLeave:function(e){e.target.style.borderColor="#3a5070";e.target.style.color="#8aabcc";}},"↺ RESET")
+    ),
+  ];
+  if(compared){
+    sidebarKids.push(h("div",{key:"div",style:{borderTop:"1px solid #243050",margin:"4px 0"}}));
+    sidebarKids.push(h("div",{key:"slbl",style:{fontFamily:MONO,fontSize:9,letterSpacing:".14em",color:"#8aabcc",textTransform:"uppercase",padding:"10px 12px 4px"}},"Search"));
+    sidebarKids.push(h("div",{key:"sinp",style:{padding:"0 10px 7px"}},h("input",{value:search,onChange:function(e){setSearch(e.target.value);setPage(1);},placeholder:"Device / meter name…",style:INP})));
+    sidebarKids.push(h("div",{key:"stlbl",style:{fontFamily:MONO,fontSize:9,letterSpacing:".14em",color:"#8aabcc",textTransform:"uppercase",padding:"10px 12px 4px"}},"Status"));
+    sidebarKids.push(h("div",{key:"stbts",style:{padding:"0 10px 7px",display:"flex",flexDirection:"column",gap:2}},
+      Object.entries(STATUS).map(function(e){
+        var k=e[0],st=e[1];
+        return h("div",{key:k,onClick:function(){toggleS(k);},style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"4px 9px",borderRadius:4,cursor:"pointer",border:"1px solid "+(statusF.indexOf(k)!==-1?st.color:"transparent"),background:statusF.indexOf(k)!==-1?st.bg:"transparent",color:st.color,fontSize:11,transition:"all .12s"}},
+          h("span",null,st.label),h("span",{style:{fontFamily:MONO,fontSize:9,opacity:.7}},counts[k]||0)
+        );
+      })
+    ));
+    sidebarKids.push(h("div",{key:"fllbl",style:{fontFamily:MONO,fontSize:9,letterSpacing:".14em",color:"#8aabcc",textTransform:"uppercase",padding:"10px 12px 4px"}},"Column Filters"));
+    sidebarKids.push(h("div",{key:"flwrap",style:{padding:"0 10px 8px",display:"flex",flexDirection:"column",gap:7}},filterPanelKids));
+    sidebarKids.push(h("button",{key:"clr",onClick:resetF,style:{margin:"2px 10px 14px",background:"transparent",border:"1px solid #2d3f5e",borderRadius:4,padding:"5px",fontFamily:MONO,fontSize:9,color:"#8aabcc",cursor:"pointer",letterSpacing:".07em"}},"✕ CLEAR ALL FILTERS"));
+  }
+  var sidebar=h("div",{style:{width:228,background:"#161b27",borderRight:"1px solid #243050",display:"flex",flexDirection:"column",overflowY:"auto",flexShrink:0}},sidebarKids);
+
+  // ── pagination ────────────────────────────────────────────────────────────────
+  var pageNums=[];
+  for(var pi=0;pi<Math.min(7,totalPgs);pi++){
+    var pp=Math.max(1,Math.min(totalPgs-6,page-3))+pi;
+    (function(pv){pageNums.push(h("button",{key:pv,onClick:function(){setPage(pv);},style:Object.assign({},btnStyle(page===pv),{padding:"3px 7px"})},String(pv)));})(pp);
+  }
+  var pager=totalPgs>1&&h("div",{style:{display:"flex",alignItems:"center",justifyContent:"center",gap:4,padding:8,borderTop:"1px solid #243050",flexWrap:"wrap"}},
+    h("button",{onClick:function(){setPage(1);},disabled:page===1,style:Object.assign({},btnStyle(false),{padding:"3px 6px"})},"«"),
+    h("button",{onClick:function(){setPage(function(p){return Math.max(1,p-1);});},disabled:page===1,style:Object.assign({},btnStyle(false),{padding:"3px 7px"})},"‹"),
+    pageNums,
+    h("button",{onClick:function(){setPage(function(p){return Math.min(totalPgs,p+1);});},disabled:page===totalPgs,style:Object.assign({},btnStyle(false),{padding:"3px 7px"})},"›"),
+    h("button",{onClick:function(){setPage(totalPgs);},disabled:page===totalPgs,style:Object.assign({},btnStyle(false),{padding:"3px 6px"})},"»"),
+    h("span",{style:{fontFamily:MONO,fontSize:8,color:"#8aabcc",marginLeft:4}},"pg "+page+"/"+totalPgs)
+  );
+
+  // ── table ─────────────────────────────────────────────────────────────────────
+  var tableRows=pgData.map(function(row,ri){
+    var cells=visCols.map(function(col){return h("td",{key:col.k,style:TD,title:String(row[col.k]!=null?row[col.k]:"")},renderCell(row,col));});
+    return h("tr",{key:row.id,className:"row-hover",style:{borderBottom:"1px solid #1e2540",background:ri%2===0?"transparent":"rgba(255,255,255,.005)"}},cells);
+  });
+  if(!pgData.length)tableRows=[h("tr",{key:"empty"},h("td",{colSpan:visCols.length,style:{textAlign:"center",padding:32,color:"#5070a0",fontFamily:MONO,fontSize:9}},"NO DEVICES MATCH CURRENT FILTERS"))];
+  var table=h("div",{style:{background:"#161b27",border:"1px solid #243050",borderRadius:7,overflow:"hidden"}},
+    h("div",{style:{padding:"8px 12px",borderBottom:"1px solid #243050",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:6}},
+      h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},filtered.length.toLocaleString()+" / "+data.length.toLocaleString()+" DEVICES · "+visCols.length+" COLS"),
+      colPicker
+    ),
+    h("div",{style:{overflowX:"auto",overflowY:"auto",maxHeight:"calc(100vh - 310px)"}},
+      h("table",{style:{width:"100%",borderCollapse:"collapse",minWidth:600}},
+        h("thead",null,h("tr",null,visCols.map(function(col){
+          return h("th",{key:col.k,onClick:function(){doSort(col.k);},style:TH},
+            col.label,
+            h("span",{style:{marginLeft:3,fontSize:8,opacity:sortBy===col.k?1:.25,color:sortBy===col.k?"#5b9cf6":"inherit"}},sortBy===col.k?(sortDir==="asc"?"↑":"↓"):"↕")
+          );
+        }))),
+        h("tbody",null,tableRows)
+      )
+    ),
+    pager
+  );
+
+  // ── status cards ──────────────────────────────────────────────────────────────
+  var cardItems=[{key:"total",lbl:"TOTAL",val:data.length,col:"#5b9cf6"}].concat(
+    Object.entries(STATUS).map(function(e){var k=e[0],st=e[1];return{key:k,lbl:st.label.toUpperCase(),val:counts[k]||0,col:st.color};})
+  );
+  var cards=h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:8,marginBottom:14}},
+    cardItems.map(function(c){
+      return h("div",{key:c.key,onClick:function(){if(c.key!=="total")toggleS(c.key);},style:{background:"#161b27",border:"1px solid "+(statusF.indexOf(c.key)!==-1?c.col:"#243050"),borderRadius:7,padding:"10px 12px",cursor:c.key!=="total"?"pointer":"default",transition:"all .18s"}},
+        h("div",{style:{fontSize:8,fontFamily:MONO,letterSpacing:".1em",color:"#9ab8d0",marginBottom:4}},c.lbl),
+        h("div",{style:{fontFamily:MONO,fontSize:18,fontWeight:700,color:c.col}},c.val.toLocaleString())
+      );
+    })
+  );
+
+  // ── dashboard ─────────────────────────────────────────────────────────────────
+  var dashKids=[cards];
+  if(aiActive)dashKids.push(h("div",{key:"aiban",style:{marginBottom:11,background:"rgba(0,230,118,.05)",border:"1px solid rgba(0,230,118,.15)",borderRadius:4,padding:"5px 10px",fontSize:9,color:"#00e676",fontFamily:MONO,display:"flex",justifyContent:"space-between",alignItems:"center"}},
+    h("span",null,"⚡ AI FILTERS ACTIVE"),
+    h("button",{onClick:resetF,style:{background:"transparent",border:"none",color:"#00e676",cursor:"pointer",fontSize:9,textDecoration:"underline",fontFamily:MONO}},"reset")
+  ));
+  dashKids.push(table);
+  var dashboard=h("div",null,dashKids);
+
+  // ── visualizations ────────────────────────────────────────────────────────────
+  var vizHeader=h("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:12,flexWrap:"wrap",gap:8}},
+    h("div",{style:{display:"flex",gap:4,alignItems:"center"}},
+      h("button",{onClick:function(){setVisTab("bar");},style:btnStyle(visTab==="bar")},"📊 BAR CHART"),
+      h("button",{onClick:function(){setVisTab("pie");},style:btnStyle(visTab==="pie")},"🥧 PIE CHART"),
+      h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc",marginLeft:8}},filtered.length.toLocaleString()+" / "+data.length.toLocaleString()+" devices")
+    ),
+    h("div",{style:{display:"flex",gap:6,fontFamily:MONO,fontSize:9}},
+      histFnDate&&h("span",{style:{color:"#8aabcc"}},"HIST: "+histFnDate),
+      (histFnDate&&currFnDate)&&h("span",{style:{color:"#5070a0"}},"→"),
+      currFnDate&&h("span",{style:{color:"#5b9cf6"}},"CURR: "+currFnDate)
+    )
+  );
+  var barPanel=h("div",{style:{background:"#161b27",border:"1px solid #243050",borderRadius:7,padding:16}},
+    h("div",{style:{display:"flex",gap:6,marginBottom:12,alignItems:"center",flexWrap:"wrap"}},
+      h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},"SHOW TOP"),
+      [25,50,100,200,500].map(function(n){return h("button",{key:n,onClick:function(){setBarLimit(n);},style:Object.assign({},btnStyle(barLimit===n),{padding:"3px 8px"})},String(n));}),
+      h("select",{value:barSort,onChange:function(e){setBarSort(e.target.value);},style:{background:"#1e2a40",border:"1px solid #3a5070",borderRadius:4,padding:"3px 8px",color:"#ccd8e8",fontSize:9,outline:"none",fontFamily:MONO,marginLeft:4}},
+        h("option",{value:"delta_desc"},"Worst Δ first"),
+        h("option",{value:"delta_asc"},"Best Δ first"),
+        h("option",{value:"curr_desc"},"Highest barometer"),
+        h("option",{value:"alpha"},"Alphabetical")
+      )
+    ),
+    h("div",{style:{display:"flex",gap:16,marginBottom:10}},
+      h("div",{style:{display:"flex",alignItems:"center",gap:6}},h("div",{style:{width:11,height:11,borderRadius:2,background:"#29b6f6"}}),h("span",{style:{fontSize:10,color:"#a8c4d4"}},"Historical")),
+      h("div",{style:{display:"flex",alignItems:"center",gap:6}},h("div",{style:{width:11,height:11,borderRadius:2,background:"#ff5252"}}),h("span",{style:{fontSize:10,color:"#a8c4d4"}},"Current"))
+    ),
+    h(BarChartSVG,{items:barItems})
+  );
+  var pieBreakdown=pieData.slice().sort(function(a,b){return b.value-a.value;}).map(function(d){
+    return h("div",{key:d.name,style:{marginBottom:10}},
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}},
+        h("div",{style:{display:"flex",alignItems:"center",gap:7}},
+          h("div",{style:{width:8,height:8,borderRadius:"50%",background:d.color,flexShrink:0}}),
+          h("span",{style:{fontSize:11,color:d.color}},d.name)
+        ),
+        h("div",{style:{display:"flex",gap:8}},
+          h("span",{style:{fontFamily:MONO,fontSize:10,color:"#ccd8e8"}},d.value.toLocaleString()),
+          h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},filtered.length?((d.value/filtered.length)*100).toFixed(1):"0","%")
+        )
+      ),
+      h("div",{style:{height:3,background:"#1a2035",borderRadius:2,overflow:"hidden"}},
+        h("div",{style:{height:"100%",width:(filtered.length?d.value/filtered.length*100:0)+"%",background:d.color,borderRadius:2}})
+      )
+    );
+  });
+  var statCards3=[
+    {lbl:"CRITICAL + ESCALATING",val:(counts.CRITICAL||0)+(counts.ESCALATING||0),col:"#ff1744"},
+    {lbl:"DEGRADING",val:counts.DEGRADING||0,col:"#ffa726"},
+    {lbl:"HEALTHY + IMPROVING",val:(counts.HEALTHY||0)+(counts.IMPROVING||0),col:"#00e676"},
+  ];
+  var piePanel=h("div",{style:{display:"flex",gap:12,flexWrap:"wrap"}},
+    h("div",{style:{background:"#161b27",border:"1px solid #243050",borderRadius:7,padding:16,flex:"1 1 370px",minWidth:340}},
+      h("div",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc",marginBottom:12,letterSpacing:".09em"}},"STATUS DISTRIBUTION — "+filtered.length.toLocaleString()+" DEVICES"),
+      h(PieChartSVG,{pieData:pieData,total:filtered.length})
+    ),
+    h("div",{style:{background:"#161b27",border:"1px solid #243050",borderRadius:7,padding:16,flex:"0 0 240px"}},
+      h("div",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc",marginBottom:12,letterSpacing:".09em"}},"BREAKDOWN"),
+      pieBreakdown,
+      h("div",{style:{borderTop:"1px solid #243050",marginTop:10,paddingTop:10,display:"flex",justifyContent:"space-between"}},
+        h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},"TOTAL"),
+        h("span",{style:{fontFamily:MONO,fontSize:10,color:"#5b9cf6",fontWeight:700}},filtered.length.toLocaleString())
+      )
+    ),
+    h("div",{style:{flex:"1 1 100%",display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}},
+      statCards3.map(function(c){
+        return h("div",{key:c.lbl,style:{background:"#161b27",border:"1px solid "+c.col+"22",borderRadius:7,padding:"11px 14px"}},
+          h("div",{style:{fontSize:8,fontFamily:MONO,letterSpacing:".08em",color:"#9ab8d0",marginBottom:4}},c.lbl),
+          h("div",{style:{fontFamily:MONO,fontSize:22,fontWeight:700,color:c.col}},c.val.toLocaleString()),
+          h("div",{style:{fontSize:9,color:"#8aabcc",marginTop:2}},filtered.length?((c.val/filtered.length)*100).toFixed(1):"0","% of filtered")
+        );
+      })
+    )
+  );
+  var visualizations=h("div",null,vizHeader,visTab==="bar"?barPanel:piePanel);
+
+  // ── chat panel ────────────────────────────────────────────────────────────────
+  var chatMsgs=chat.map(function(m,i){
+    var kids=[m.content];
+    if(m.applied)kids.push(h("div",{key:"ap",style:{fontSize:8,color:"#00e676",fontFamily:MONO,marginTop:5}},"✓ FILTERS APPLIED"));
+    return h("div",{key:i,style:{padding:"8px 10px",borderRadius:6,fontSize:11,lineHeight:1.55,maxWidth:"93%",
+      alignSelf:m.role==="user"?"flex-end":"flex-start",
+      background:m.role==="user"?"rgba(91,156,246,.08)":m.applied?"rgba(0,230,118,.05)":"#1a2035",
+      border:"1px solid "+(m.role==="user"?"rgba(91,156,246,.2)":m.applied?"rgba(0,230,118,.2)":m.error?"rgba(255,82,82,.2)":"#2d3f5e"),
+      color:m.error?"#ff5252":"#ccd8e8",whiteSpace:"pre-wrap"}},kids);
+  });
+  var chatPanel=h("div",{style:{width:278,background:"#161b27",borderLeft:"1px solid #243050",display:"flex",flexDirection:"column",flexShrink:0}},
+    h("div",{style:{padding:"10px 13px",borderBottom:"1px solid #243050",display:"flex",alignItems:"center",gap:7}},
+      h("div",{style:{width:6,height:6,borderRadius:"50%",background:"#5b9cf6",boxShadow:"0 0 7px #3a85ffaa",animation:"pulse 2.5s ease-in-out infinite"}}),
+      h("span",{style:{fontFamily:MONO,fontSize:9,color:"#5b9cf6",letterSpacing:".12em",flex:1}},"AI FILTER ASSISTANT"),
+      h("button",{onClick:handleClearChat,title:"Clear chat & reset AI filters",style:{background:"transparent",border:"1px solid #2d3f5e",borderRadius:3,padding:"3px 8px",fontFamily:MONO,fontSize:8,color:"#8aabcc",cursor:"pointer",letterSpacing:".06em",transition:"all .15s"},
+        onMouseEnter:function(e){e.target.style.borderColor="#ff5252";e.target.style.color="#ff5252";},
+        onMouseLeave:function(e){e.target.style.borderColor="#2d3f5e";e.target.style.color="#8aabcc";}},"✕ CLEAR")
+    ),
+    h("div",{style:{flex:1,overflowY:"auto",padding:9,display:"flex",flexDirection:"column",gap:7}},
+      chatMsgs,
+      chatLoading&&h("div",{style:{padding:"9px 11px",borderRadius:6,background:"#1e2a40",border:"1px solid #3a5070",alignSelf:"flex-start",display:"flex",gap:4}},
+        [0,0.22,0.44].map(function(d,i){return h("span",{key:i,style:{width:4,height:4,borderRadius:"50%",background:"#5b9cf6",display:"inline-block",animation:"bop 1.2s "+d+"s infinite"}});})
+      ),
+      h("div",{ref:chatEndRef})
+    ),
+    h("div",{style:{padding:"9px 10px",borderTop:"1px solid #243050",display:"flex",gap:6}},
+      h("textarea",{value:chatIn,onChange:function(e){setChatIn(e.target.value);},placeholder:isI?'"tier 3 failed polls"':'"show comm errors"',
+        onKeyDown:function(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();handleChat();}},
+        rows:2,style:{flex:1,background:"#1e2a40",border:"1px solid #3a5070",borderRadius:4,padding:"6px 8px",color:"#ccd8e8",fontSize:11,outline:"none",fontFamily:"inherit",resize:"none"}}),
+      h("button",{onClick:handleChat,disabled:chatLoading||!chatIn.trim()||!dtype,
+        style:{background:chatLoading||!chatIn.trim()||!dtype?"#0d1020":"#5b9cf6",border:"none",borderRadius:4,padding:"6px 11px",
+          color:chatLoading||!chatIn.trim()||!dtype?"#4a6888":"#02040d",cursor:chatLoading||!chatIn.trim()||!dtype?"not-allowed":"pointer",fontSize:14}},"↑")
+    )
+  );
+
+  // ── topbar ────────────────────────────────────────────────────────────────────
+  var topbar=h("div",{style:{background:"#161b27",borderBottom:"1px solid #243050",height:48,display:"flex",alignItems:"center",padding:"0 16px",justifyContent:"space-between",flexShrink:0,gap:10}},
+    h("div",{style:{display:"flex",alignItems:"center",gap:10}},
+      h("div",{style:{width:7,height:7,borderRadius:"50%",background:"#5b9cf6",boxShadow:"0 0 9px #3a85ffaa",animation:"pulse 2.5s ease-in-out infinite"}}),
+      h("span",{style:{fontFamily:MONO,fontSize:11,color:"#5b9cf6",letterSpacing:".1em"}},"COMM_HEALTH_TRACKER"),
+      dtype&&h("span",{style:{padding:"2px 8px",borderRadius:3,fontSize:9,fontWeight:700,fontFamily:MONO,background:isI?"rgba(255,152,0,.1)":"rgba(0,188,212,.1)",color:isI?"#ff9800":"#00bcd4",border:"1px solid "+(isI?"rgba(255,152,0,.25)":"rgba(0,188,212,.25)")}},isI?"⚡ IGNITION":"🔷 GEOSCADA"),
+      compared&&h("div",{style:{display:"flex",gap:3,marginLeft:4}},
+        h("button",{onClick:function(){setMainTab("dashboard");},style:btnStyle(mainTab==="dashboard")},"📊 DASHBOARD"),
+        h("button",{onClick:function(){setMainTab("visualizations");},style:btnStyle(mainTab==="visualizations")},"📈 VISUALIZE")
+      )
+    ),
+    h("div",{style:{display:"flex",alignItems:"center",gap:8}},
+      compared&&h("span",{style:{fontFamily:MONO,fontSize:9,color:"#8aabcc"}},data.length.toLocaleString()+" DEVICES"),
+      compared&&h("button",{onClick:function(){doExport(data,filtered,dtype,histFile,currFile,histFnDate,currFnDate,histRptDate,currRptDate);},
+        style:Object.assign({},btnStyle(false,"#00e676"),{color:"#00e676",border:"1px solid rgba(0,230,118,.3)",background:"rgba(0,230,118,.07)"})},"↓ EXPORT XLSX"),
+      h("button",{onClick:function(){setChatOpen(function(o){return!o;});},style:btnStyle(chatOpen)},chatOpen?"✕ CHAT":"AI CHAT")
+    )
+  );
+
+  var mainArea=!compared?
+    h("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100%",textAlign:"center",gap:12}},
+      h("div",{style:{fontSize:42,opacity:.22}},"📡"),
+      h("div",{style:{fontFamily:MONO,fontSize:12,color:"#8aabcc"}},"NO DATA LOADED"),
+      h("div",{style:{fontSize:11,lineHeight:1.9,color:"#8aabcc"}},"Upload Historical + Current reports, then click Run Comparison")
+    ):mainTab==="dashboard"?dashboard:visualizations;
+
+  return h("div",{style:{height:"100vh",background:"#0d1117",color:"#ccd8e8",fontFamily:"system-ui,sans-serif",fontSize:13,display:"flex",flexDirection:"column",overflow:"hidden"}},
+    topbar,
+    h("div",{style:{display:"flex",flex:1,overflow:"hidden"}},
+      sidebar,
+      h("div",{style:{flex:1,overflowY:"auto",padding:16,minWidth:0}},mainArea),
+      chatOpen&&chatPanel
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(h(App,null));
+</script>
+</body>
+</html>
